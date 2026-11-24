@@ -1,6 +1,7 @@
 #ifndef GPU_H_
 #define GPU_H_
-
+#include <map>
+#include <utility>
 #include <string>
 #include <cstddef>
 #include <vector>
@@ -11,10 +12,17 @@ struct PrefixMatch {
 };
 
 class MemoryBlock;
-
+class Request;
+class GenerativeRequest;
+class EmbeddingRequest;
 class GPU{
 public:
     GPU(std::size_t blocksNum, std::size_t blockSize);
+    ~GPU();
+    GPU(const GPU& other);
+    GPU& operator=(const GPU& other);
+    GPU(GPU&& other) noexcept;
+    GPU& operator=(GPU&& other) noexcept;
     std::size_t availableSlots() const;
     std::size_t getBlocksForMemory(std::size_t memory) const;
     void reserve(std::size_t n, const Request& request);
@@ -34,6 +42,10 @@ private:
     std::size_t blocksNum;
     std::size_t blockSize;
     std::vector<MemoryBlock*> memory;
+    std::size_t reservedSlots; 
+    std::map<std::pair<std::string, std::vector<std::string>>, std::size_t> prefixCache;
+
+    void removePrefixEntriesForSlot(std::size_t slot);
 };
 
 #endif

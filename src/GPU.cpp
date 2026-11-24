@@ -1,0 +1,258 @@
+#include "GPU.h"
+#include "MemoryBlock.h"
+#include "Request.h"
+#include <stdexcept>
+
+GPU::GPU(std::size_t blocksNum, std::size_t blockSize)
+  : blocksNum(blocksNum), blockSize(blockSize), memory(blocksNum, nullptr), reservedSlots(0), prefixCache() {}
+
+  std::size_t GPU::getBlocksForMemory(std::size_t requiredMemory) const {
+    if (blockSize == 0) {
+        throw std::invalid_argument("Block size cannot be zero");
+    }
+    return (requiredMemory / blockSize) + (requiredMemory % blockSize != 0 ? 1 : 0);
+}
+
+std::size_t GPU::availableSlots() const {
+    std::size_t freeOrEvictable = 0;
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        if (memory[i] == nullptr || memory[i]->getRefCount() == 0) {
+            ++freeOrEvictable;
+        }
+    }
+    if (freeOrEvictable <= reservedSlots) {
+        return 0;
+    }
+    return freeOrEvictable - reservedSlots;
+}
+
+void GPU::reserve(std::size_t n, const Request& request) {
+    (void)request;
+    if (n > availableSlots()) {
+        throw std::runtime_error("Not enough available slots to reserve");
+    }
+    reservedSlots += n;
+}
+
+void GPU::unreserve(std::size_t n, const Request& request) {
+    (void)request;
+    if (n >= reservedSlots) {
+        reservedSlots = 0;
+    } else {
+        reservedSlots -= n;
+    }
+}
+
+int GPU::readFromBlock(std::size_t blockId, std::size_t offset) const {
+    if (blockId >= memory.size() || memory[blockId] == nullptr) {
+        throw std::out_of_range("Invalid or empty block slot");
+    }
+    return memory[blockId]->readFromBlock(offset);
+}
+
+void GPU::writeToBlock(std::size_t blockId, std::size_t offset, int value) {
+    if (blockId >= memory.size() || memory[blockId] == nullptr) {
+        throw std::out_of_range("Invalid or empty block slot");
+    }
+    memory[blockId]->writeToBlock(offset, value);
+}
+
+void GPU::acquire(std::size_t slot) {
+    if (slot >= memory.size() || memory[slot] == nullptr) {
+        throw std::out_of_range("Invalid or empty block slot");
+    }
+    memory[slot]->acquire();
+}
+
+void GPU::release(std::size_t slot) {
+    if (slot >= memory.size() || memory[slot] == nullptr) {
+        throw std::out_of_range("Invalid or empty block slot");
+    }
+    if (memory[slot]->release() == IdleAction::Destroy) {
+        delete memory[slot];
+        memory[slot] = nullptr;
+    }
+    
+}
+void GPU::removePrefixEntriesForSlot(std::size_t slot) {
+    for (auto it = prefixCache.begin(); it != prefixCache.end(); ) {
+        if (it->second == slot) {
+            it = prefixCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::size_t GPU::allocateBlock(const Request& request) {
+    std::size_t chosenSlot = memory.size();
+
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        if (memory[i] == nullptr) {
+            chosenSlot = i;
+            break;
+        }
+    }
+
+    if (chosenSlot == memory.size()) {
+        for (std::size_t i = 0; i < memory.size(); ++i) {
+            if (memory[i]->getRefCount() == 0) {
+                removePrefixEntriesForSlot(i);
+                delete memory[i];
+                memory[i] = nullptr;
+                chosenSlot = i;
+                break;
+            }
+        }
+    }
+
+    if (chosenSlot == memory.size()) {
+        throw std::runtime_error("No available memory blocks on GPU");
+    }
+    request.allocateOneBlock(*this, chosenSlot);
+    return chosenSlot;
+}
+
+void GPU::addMemoryBlock(const GenerativeRequest& request, std::size_t slot) {
+    (void)request;
+    if (slot >= memory.size() || memory[slot] != nullptr) {
+        throw std::out_of_range("Invalid or occupied slot");
+    }
+    memory[slot] = new KVBlock(blockSize);
+    memory[slot]->acquire();
+}
+
+void GPU::addMemoryBlock(const EmbeddingRequest& request, std::size_t slot) {
+    (void)request;
+    if (slot >= memory.size() || memory[slot] != nullptr) {
+        throw std::out_of_range("Invalid or occupied slot");
+    }
+    memory[slot] = new EmbeddingWorkspace(blockSize);
+    memory[slot]->acquire();
+}
+
+void GPU::assignPrefixToBlock(std::size_t block, const std::vector<std::string>& prefixTokens, const std::string& modelId) {
+    if (block >= memory.size() || memory[block] == nullptr) {
+        throw std::out_of_range("Invalid or empty block slot");
+    }
+    removePrefixEntriesForSlot(block);
+    prefixCache[std::make_pair(modelId, prefixTokens)] = block;
+}
+
+PrefixMatch GPU::findLongestCachedPrefix(const std::string& modelId, std::size_t embeddingSize,
+                                        const std::vector<std::string>& promptTokens) const {
+    PrefixMatch result{0, {}};
+    if (embeddingSize == 0 || blockSize < embeddingSize) {
+        return result;
+    }
+
+    std::size_t tokensPerBlock = blockSize / embeddingSize;
+    for (std::size_t end = tokensPerBlock; end <= promptTokens.size(); end += tokensPerBlock) {
+        std::vector<std::string> currentPrefix(promptTokens.begin(), promptTokens.begin() + end);
+        auto it = prefixCache.find(std::make_pair(modelId, currentPrefix));
+        if (it != prefixCache.end() && it->second < memory.size() && memory[it->second] != nullptr) {
+            result.matchedTokens = end;
+            result.blockIds.push_back(it->second);
+        } else {
+            break;
+        }
+    }
+    return result;
+}
+
+void GPU::copyMemoryFromOtherGPU(const GPU& other, const std::vector<std::size_t>& blocks) {
+    if (this == &other) {
+        return;
+    }
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        std::size_t slot = blocks[i];
+        if (slot >= memory.size() || slot >= other.memory.size() || other.memory[slot] == nullptr) {
+            throw std::out_of_range("Invalid block slot for GPU copy");
+        }
+        if (memory[slot] != nullptr) {
+            if (memory[slot]->getRefCount() > 0) {
+                throw std::runtime_error("Destination slot is currently in use");
+            }
+            removePrefixEntriesForSlot(slot);
+            delete memory[slot];
+            memory[slot] = nullptr;
+        }
+
+        memory[slot] = other.memory[slot]->clone();
+
+        for (const auto& entry : other.prefixCache) {
+            if (entry.second == slot) {
+                prefixCache[entry.first] = slot;
+            }
+        }
+    }
+}
+GPU::~GPU() {
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        delete memory[i];
+    }
+}
+
+GPU::GPU(const GPU& other)
+    : blocksNum(other.blocksNum),
+      blockSize(other.blockSize),
+      memory(other.memory.size(), nullptr),
+      reservedSlots(other.reservedSlots),
+      prefixCache(other.prefixCache) {
+    for (std::size_t i = 0; i < other.memory.size(); ++i) {
+        if (other.memory[i] != nullptr) {
+            memory[i] = other.memory[i]->clone();
+        }
+    }
+}
+
+GPU& GPU::operator=(const GPU& other) {
+    if (this == &other) {
+        return *this;
+    }
+    std::vector<MemoryBlock*> newMemory(other.memory.size(), nullptr);
+    for (std::size_t i = 0; i < other.memory.size(); ++i) {
+        if (other.memory[i] != nullptr) {
+            newMemory[i] = other.memory[i]->clone();
+        }
+    }
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        delete memory[i];
+    }
+    blocksNum = other.blocksNum;
+    blockSize = other.blockSize;
+    memory = std::move(newMemory);
+    reservedSlots = other.reservedSlots;
+    prefixCache = other.prefixCache;
+    return *this;
+}
+
+GPU::GPU(GPU&& other) noexcept
+    : blocksNum(other.blocksNum),
+      blockSize(other.blockSize),
+      memory(std::move(other.memory)),
+      reservedSlots(other.reservedSlots),
+      prefixCache(std::move(other.prefixCache)) {
+    other.blocksNum = 0;
+    other.blockSize = 0;
+    other.reservedSlots = 0;
+}
+
+GPU& GPU::operator=(GPU&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        delete memory[i];
+    }
+    blocksNum = other.blocksNum;
+    blockSize = other.blockSize;
+    memory = std::move(other.memory);
+    reservedSlots = other.reservedSlots;
+    prefixCache = std::move(other.prefixCache);
+
+    other.blocksNum = 0;
+    other.blockSize = 0;
+    other.reservedSlots = 0;
+    return *this;
+}

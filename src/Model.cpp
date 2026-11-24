@@ -1,11 +1,39 @@
 #include <cstdint>
 #include "Model.h"
+#include "GPU.h"
+#include <sstream>
 
 std::uint64_t Model::mixByte(std::uint64_t state, unsigned char byte) const {
     state ^= byte;
     state *= 1099511628211ULL;
     return state;
 }
+
+std::vector<std::string> Model::tokenizer(std::string text) const {
+    std::vector<std::string> tokens;
+    std::istringstream iss(text);
+    std::string word;
+
+    while (iss >> word) {
+        std::string cleanToken;
+        for (std::size_t i = 0; i < word.size(); ++i) {
+            char c = word[i];
+            if ((c >= 'a' && c <= 'z') ||
+                (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9')) {
+                cleanToken.push_back(c);
+            }
+        }
+        if (!cleanToken.empty()) {
+            tokens.push_back(cleanToken);
+        }
+    }
+
+    return tokens;
+}
+
+Model::Model(const std::string& id, std::size_t embeddingSize)
+    : modelId(id), embeddingSize(embeddingSize) {}
 
 std::uint64_t Model::mixString(std::uint64_t state, const std::string& text) const {
     const std::uint64_t length = static_cast<std::uint64_t>(text.size());
@@ -47,4 +75,12 @@ size_t offset) const {
         value ^= value >> 31;
         gpu.writeToBlock(slot, offset + i, static_cast<int>(value % 2001ULL) - 1000);
     }
+
+}
+const std::string& Model::getId() const {
+    return modelId;
+}
+
+std::size_t Model::getEmbeddingSize() const {
+    return embeddingSize;
 }

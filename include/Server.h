@@ -1,23 +1,24 @@
 #ifndef SERVER_H_
 #define SERVER_H_
 
+#include <cstddef>
 #include <vector>
 #include <string>
 #include "Request.h"
 #include "GPU.h"
 
-struct GPUConfig{
+struct GPUConfig {
     std::size_t memoryBytes;
 };
 
-struct ModelConfig{
+struct ModelConfig {
     std::string id;
     std::size_t embeddingSize;
 };
 
 enum class RequestType { Generative, TextEmbedder };
 
-struct RequestConfig{
+struct RequestConfig {
     std::size_t id;
     RequestType type;
     std::string modelId;
@@ -27,7 +28,7 @@ struct RequestConfig{
     size_t maxOutputTokens;
 };
 
-struct Config{
+struct Config {
     std::size_t blockSize;
     std::vector<GPUConfig> gpus;
     std::vector<ModelConfig> models;
@@ -38,7 +39,7 @@ struct Config{
 class Model;
 class SchedulingPolicy;
 
-class Server{
+class Server {
 private:
     Config readConfig(std::string configPath) const;
 
@@ -47,9 +48,23 @@ private:
     std::vector<Request*> nonSubmittedRequests;
     std::vector<Request*> waitingRequests;
     std::vector<Request*> activeRequests;
+    std::vector<std::size_t> activeGpuIndices;
     SchedulingPolicy* policy;
+    int currentCycle;
+    std::size_t cacheHits;
+
+    void clear();
+    void copyFrom(const Server& other);
+    const Model* findModel(const std::string& modelId) const;
+
 public:
     Server(std::string configPath);
+    ~Server();
+    Server(const Server& other);
+    Server& operator=(const Server& other);
+    Server(Server&& other) noexcept;
+    Server& operator=(Server&& other) noexcept;
+
     bool step();
     void serve();
 };

@@ -258,3 +258,13 @@ GPU& GPU::operator=(GPU&& other) noexcept {
     other.reservedSlots = 0;
     return *this;
 }
+bool GPU::isBlockIdle(std::size_t slot) const {
+    if (slot >= memory.size() || memory[slot] == nullptr) {
+        return false;
+    }
+    return memory[slot]->getRefCount() == 0;
+}
+
+std::size_t GPU::getEvictions() const {
+    return evictions;
+}

@@ -17,6 +17,8 @@ class GenerativeRequest;
 class EmbeddingRequest;
 class GPU{
 public:
+    bool isBlockIdle(std::size_t slot) const;
+    std::size_t getEvictions() const;
     std::size_t getBlocksNum() const; 
     GPU(std::size_t blocksNum, std::size_t blockSize);
     ~GPU();
@@ -45,7 +47,7 @@ private:
     std::vector<MemoryBlock*> memory;
     std::size_t reservedSlots; 
     std::map<std::pair<std::string, std::vector<std::string>>, std::size_t> prefixCache;
-
+    std::size_t evictions;
     void removePrefixEntriesForSlot(std::size_t slot);
 };
 

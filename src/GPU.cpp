@@ -12,7 +12,9 @@ GPU::GPU(std::size_t blocksNum, std::size_t blockSize)
     }
     return (requiredMemory / blockSize) + (requiredMemory % blockSize != 0 ? 1 : 0);
 }
-
+std::size_t GPU::getBlocksNum() const {
+    return blocksNum;
+}
 std::size_t GPU::availableSlots() const {
     std::size_t freeOrEvictable = 0;
     for (std::size_t i = 0; i < memory.size(); ++i) {

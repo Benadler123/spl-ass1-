@@ -17,6 +17,7 @@ class GenerativeRequest;
 class EmbeddingRequest;
 class GPU{
 public:
+    std::size_t getBlocksNum() const; 
     GPU(std::size_t blocksNum, std::size_t blockSize);
     ~GPU();
     GPU(const GPU& other);

@@ -20,6 +20,7 @@ public:
     bool isBlockIdle(std::size_t slot) const;
     std::size_t getEvictions() const;
     std::size_t getBlocksNum() const; 
+    std::size_t getBlockSize() const;
     GPU(std::size_t blocksNum, std::size_t blockSize);
     ~GPU();
     GPU(const GPU& other);

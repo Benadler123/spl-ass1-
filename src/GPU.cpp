@@ -120,10 +120,13 @@ std::size_t GPU::allocateBlock(const Request& request) {
         }
     }
 
-    if (chosenSlot == memory.size()) {
+  if (chosenSlot == memory.size()) {
         throw std::runtime_error("No available memory blocks on GPU");
     }
     request.allocateOneBlock(*this, chosenSlot);
+    if (reservedSlots > 0) {
+        --reservedSlots;
+    }
     return chosenSlot;
 }
 
@@ -194,7 +197,9 @@ void GPU::copyMemoryFromOtherGPU(const GPU& other, const std::vector<std::size_t
         }
 
         memory[slot] = other.memory[slot]->clone();
-
+        while (memory[slot]->getRefCount() > 0) {
+            memory[slot]->release();
+        } 
         for (const auto& entry : other.prefixCache) {
             if (entry.second == slot) {
                 prefixCache[entry.first] = slot;

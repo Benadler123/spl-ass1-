@@ -4,18 +4,25 @@
 #include <stdexcept>
 
 GPU::GPU(std::size_t blocksNum, std::size_t blockSize)
-  : blocksNum(blocksNum), blockSize(blockSize), memory(blocksNum, nullptr), reservedSlots(0), prefixCache() {}
+    : blocksNum(blocksNum),
+      blockSize(blockSize),
+      memory(blocksNum, nullptr),
+      reservedSlots(0),
+      prefixCache(),
+      evictions(0) {}
 
-  std::size_t GPU::getBlocksForMemory(std::size_t requiredMemory) const {
+std::size_t GPU::getBlocksForMemory(std::size_t requiredMemory) const {
     if (blockSize == 0) {
         throw std::invalid_argument("Block size cannot be zero");
     }
     return (requiredMemory / blockSize) + (requiredMemory % blockSize != 0 ? 1 : 0);
 }
+
 std::size_t GPU::getBlocksNum() const {
     return blocksNum;
 }
-std::size_t GPU::getBlocksNum() const {
+
+std::size_t GPU::getBlockSize() const {
     return blockSize;
 }
 
@@ -78,8 +85,8 @@ void GPU::release(std::size_t slot) {
         delete memory[slot];
         memory[slot] = nullptr;
     }
-    
 }
+
 void GPU::removePrefixEntriesForSlot(std::size_t slot) {
     for (auto it = prefixCache.begin(); it != prefixCache.end(); ) {
         if (it->second == slot) {
@@ -106,6 +113,7 @@ std::size_t GPU::allocateBlock(const Request& request) {
                 removePrefixEntriesForSlot(i);
                 delete memory[i];
                 memory[i] = nullptr;
+                ++evictions;
                 chosenSlot = i;
                 break;
             }
@@ -182,6 +190,7 @@ void GPU::copyMemoryFromOtherGPU(const GPU& other, const std::vector<std::size_t
             removePrefixEntriesForSlot(slot);
             delete memory[slot];
             memory[slot] = nullptr;
+            ++evictions;
         }
 
         memory[slot] = other.memory[slot]->clone();
@@ -193,6 +202,7 @@ void GPU::copyMemoryFromOtherGPU(const GPU& other, const std::vector<std::size_t
         }
     }
 }
+
 GPU::~GPU() {
     for (std::size_t i = 0; i < memory.size(); ++i) {
         delete memory[i];
@@ -204,7 +214,8 @@ GPU::GPU(const GPU& other)
       blockSize(other.blockSize),
       memory(other.memory.size(), nullptr),
       reservedSlots(other.reservedSlots),
-      prefixCache(other.prefixCache) {
+      prefixCache(other.prefixCache),
+      evictions(other.evictions) {
     for (std::size_t i = 0; i < other.memory.size(); ++i) {
         if (other.memory[i] != nullptr) {
             memory[i] = other.memory[i]->clone();
@@ -230,6 +241,7 @@ GPU& GPU::operator=(const GPU& other) {
     memory = std::move(newMemory);
     reservedSlots = other.reservedSlots;
     prefixCache = other.prefixCache;
+    evictions = other.evictions;
     return *this;
 }
 
@@ -238,10 +250,12 @@ GPU::GPU(GPU&& other) noexcept
       blockSize(other.blockSize),
       memory(std::move(other.memory)),
       reservedSlots(other.reservedSlots),
-      prefixCache(std::move(other.prefixCache)) {
+      prefixCache(std::move(other.prefixCache)),
+      evictions(other.evictions) {
     other.blocksNum = 0;
     other.blockSize = 0;
     other.reservedSlots = 0;
+    other.evictions = 0;
 }
 
 GPU& GPU::operator=(GPU&& other) noexcept {
@@ -256,12 +270,15 @@ GPU& GPU::operator=(GPU&& other) noexcept {
     memory = std::move(other.memory);
     reservedSlots = other.reservedSlots;
     prefixCache = std::move(other.prefixCache);
+    evictions = other.evictions;
 
     other.blocksNum = 0;
     other.blockSize = 0;
     other.reservedSlots = 0;
+    other.evictions = 0;
     return *this;
 }
+
 bool GPU::isBlockIdle(std::size_t slot) const {
     if (slot >= memory.size() || memory[slot] == nullptr) {
         return false;

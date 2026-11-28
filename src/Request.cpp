@@ -99,6 +99,7 @@ void GenerativeRequest::act(GPU& gpu) {
 
     if (blockIdx >= memoryBlocks.size()) {
         std::size_t slot = gpu.allocateBlock(*this);
+        gpu.acquire(slot);
         memoryBlocks.push_back(slot);
         if (reservedBlocks > 0) {
             --reservedBlocks;
@@ -203,6 +204,7 @@ void EmbeddingRequest::act(GPU& gpu) {
 
     while (reservedBlocks > 0) {
         std::size_t slot = gpu.allocateBlock(*this);
+        gpu.acquire(slot);
         memoryBlocks.push_back(slot);
         --reservedBlocks;
     }
@@ -257,5 +259,5 @@ std::string EmbeddingRequest::getOutput() const {
 }
 
 std::size_t EmbeddingRequest::getNeedToUnreserve() const {
-    return reservedBlocks;
+    return 0;
 }

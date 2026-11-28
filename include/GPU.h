@@ -50,6 +50,7 @@ private:
     std::map<std::pair<std::string, std::vector<std::string>>, std::size_t> prefixCache;
     std::size_t evictions;
     void removePrefixEntriesForSlot(std::size_t slot);
+    bool hasPrefixEntryForSlot(std::size_t slot) const;
 };
 
 #endif

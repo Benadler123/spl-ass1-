@@ -81,10 +81,23 @@ void GPU::release(std::size_t slot) {
     if (slot >= memory.size() || memory[slot] == nullptr) {
         throw std::out_of_range("Invalid or empty block slot");
     }
-    if (memory[slot]->release() == IdleAction::Destroy) {
-        delete memory[slot];
-        memory[slot] = nullptr;
+    IdleAction action = memory[slot]->release();
+    if (memory[slot]->getRefCount() == 0) {
+        if (action == IdleAction::Destroy || !hasPrefixEntryForSlot(slot)) {
+            removePrefixEntriesForSlot(slot);
+            delete memory[slot];
+            memory[slot] = nullptr;
+        }
     }
+}
+
+bool GPU::hasPrefixEntryForSlot(std::size_t slot) const {
+    for (const auto& entry : prefixCache) {
+        if (entry.second == slot) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void GPU::removePrefixEntriesForSlot(std::size_t slot) {
@@ -120,7 +133,7 @@ std::size_t GPU::allocateBlock(const Request& request) {
         }
     }
 
-  if (chosenSlot == memory.size()) {
+    if (chosenSlot == memory.size()) {
         throw std::runtime_error("No available memory blocks on GPU");
     }
     request.allocateOneBlock(*this, chosenSlot);
@@ -136,7 +149,6 @@ void GPU::addMemoryBlock(const GenerativeRequest& request, std::size_t slot) {
         throw std::out_of_range("Invalid or occupied slot");
     }
     memory[slot] = new KVBlock(blockSize);
-    memory[slot]->acquire();
 }
 
 void GPU::addMemoryBlock(const EmbeddingRequest& request, std::size_t slot) {
@@ -145,15 +157,17 @@ void GPU::addMemoryBlock(const EmbeddingRequest& request, std::size_t slot) {
         throw std::out_of_range("Invalid or occupied slot");
     }
     memory[slot] = new EmbeddingWorkspace(blockSize);
-    memory[slot]->acquire();
 }
 
 void GPU::assignPrefixToBlock(std::size_t block, const std::vector<std::string>& prefixTokens, const std::string& modelId) {
     if (block >= memory.size() || memory[block] == nullptr) {
         throw std::out_of_range("Invalid or empty block slot");
     }
-    removePrefixEntriesForSlot(block);
-    prefixCache[std::make_pair(modelId, prefixTokens)] = block;
+    auto key = std::make_pair(modelId, prefixTokens);
+    if (prefixCache.find(key) == prefixCache.end()) {
+        removePrefixEntriesForSlot(block);
+        prefixCache[key] = block;
+    }
 }
 
 PrefixMatch GPU::findLongestCachedPrefix(const std::string& modelId, std::size_t embeddingSize,
@@ -182,28 +196,59 @@ void GPU::copyMemoryFromOtherGPU(const GPU& other, const std::vector<std::size_t
         return;
     }
     for (std::size_t i = 0; i < blocks.size(); ++i) {
-        std::size_t slot = blocks[i];
-        if (slot >= memory.size() || slot >= other.memory.size() || other.memory[slot] == nullptr) {
+        std::size_t srcSlot = blocks[i];
+        if (srcSlot >= other.memory.size() || other.memory[srcSlot] == nullptr) {
             throw std::out_of_range("Invalid block slot for GPU copy");
         }
-        if (memory[slot] != nullptr) {
-            if (memory[slot]->getRefCount() > 0) {
-                throw std::runtime_error("Destination slot is currently in use");
+
+        std::vector<std::pair<std::string, std::vector<std::string>>> keysForSlot;
+        for (const auto& entry : other.prefixCache) {
+            if (entry.second == srcSlot) {
+                keysForSlot.push_back(entry.first);
             }
-            removePrefixEntriesForSlot(slot);
-            delete memory[slot];
-            memory[slot] = nullptr;
-            ++evictions;
         }
 
-        memory[slot] = other.memory[slot]->clone();
-        while (memory[slot]->getRefCount() > 0) {
-            memory[slot]->release();
-        } 
-        for (const auto& entry : other.prefixCache) {
-            if (entry.second == slot) {
-                prefixCache[entry.first] = slot;
+        bool allAlreadyCached = !keysForSlot.empty();
+        for (std::size_t k = 0; k < keysForSlot.size(); ++k) {
+            auto it = prefixCache.find(keysForSlot[k]);
+            if (it == prefixCache.end() || it->second >= memory.size() || memory[it->second] == nullptr) {
+                allAlreadyCached = false;
+                break;
             }
+        }
+        if (allAlreadyCached) {
+            continue;
+        }
+
+        std::size_t dstSlot = memory.size();
+        for (std::size_t d = 0; d < memory.size(); ++d) {
+            if (memory[d] == nullptr) {
+                dstSlot = d;
+                break;
+            }
+        }
+        if (dstSlot == memory.size()) {
+            for (std::size_t d = 0; d < memory.size(); ++d) {
+                if (memory[d]->getRefCount() == 0) {
+                    removePrefixEntriesForSlot(d);
+                    delete memory[d];
+                    memory[d] = nullptr;
+                    ++evictions;
+                    dstSlot = d;
+                    break;
+                }
+            }
+        }
+        if (dstSlot == memory.size()) {
+            throw std::runtime_error("No available memory blocks on destination GPU");
+        }
+
+        memory[dstSlot] = other.memory[srcSlot]->clone();
+        while (memory[dstSlot]->getRefCount() > 0) {
+            memory[dstSlot]->release();
+        }
+        for (std::size_t k = 0; k < keysForSlot.size(); ++k) {
+            prefixCache[keysForSlot[k]] = dstSlot;
         }
     }
 }
